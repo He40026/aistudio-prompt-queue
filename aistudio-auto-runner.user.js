@@ -1,9 +1,12 @@
 // ==UserScript==
-// @name         Google AI Studio 对话队列自动播放器 (AI Studio Auto-Runner)
+// @name         Google AI Studio Prompt Queue & Replay
+// @name:zh-CN   Google AI Studio 对话队列与历史回放助手
 // @namespace    http://tampermonkey.net/
 // @version      1.0.0
-// @description  在 Google AI Studio 中按卡片队列自动连续输入多轮对话，支持卡片附带图片/文件（支持Ctrl+V粘贴截图与拖放）、支持拖拽历史存档一键导入、窗口任意拖动、随系统自动切换黑白主题、严格单次精准发送杜绝重复。
-// @author       Antigravity
+// @description  Auto-queue and replay multi-turn conversations in Google AI Studio. Supports card-based editing, image/file attachments (Ctrl+V & drag-drop), Google Drive archive import, adaptive light/dark theme, and error alerts.
+// @description:zh-CN 在 Google AI Studio 中按独立卡片队列自动连续发送多轮对话，支持拖入 Google Drive 历史存档回放、卡片粘贴图片/文件、双态切换、黑白主题自适应与异常提醒。
+// @author       Helium
+// @license      MIT
 // @match        https://aistudio.google.com/*
 // @grant        GM_notification
 // @grant        GM_setValue
@@ -14,7 +17,183 @@
 (function () {
   'use strict';
 
-  console.log('[AI Studio Runner] 脚本开始加载 (v1.0.0)...');
+  // -------------------------------------------------------------------------
+  // 0. 国际化配置 (根据浏览器/系统语言自动切换中文或英文)
+  // -------------------------------------------------------------------------
+  const USER_LANG = (
+    navigator.language ||
+    (Array.isArray(navigator.languages) && navigator.languages[0]) ||
+    'en'
+  ).toLowerCase();
+  const IS_ZH = USER_LANG.startsWith('zh');
+
+  const I18N = {
+    zh: {
+      pillTitle: '⚡ 对话队列',
+      panelTitle: '⚡ 对话队列执行器',
+      dragHint: '(按住可拖动)',
+      dropOverlayText: '释放文件即可导入对话存档',
+      statusReady: '就绪 (可直接在卡片按 Ctrl+V 贴截图)',
+      btnStart: '▶ 开始',
+      btnPause: '⏸ 暂停',
+      btnImportFile: '📂 导入对话',
+      btnPasteImport: '📋 粘贴导入',
+      btnAddCard: '➕ 加卡片',
+      btnClear: '🗑 清空',
+      cooldownLabel: '冷却:',
+      cooldownUnit: '秒',
+      resetAllBtn: '↺ 全部待执行',
+      resetAllTitle: '将所有卡片重置为待执行',
+      doneAllBtn: '✓ 全部已执行',
+      doneAllTitle: '将所有卡片标记为已执行',
+      soundLabel: '提示音',
+      modalTitle: '📂 批量导入多轮对话',
+      modalDropHint: '📁 点击或拖拽对话文件到此处快速解析',
+      modalPasteHint: '或在下方粘贴内容（支持 AI Studio 历史 JSON、ChatGPT/Claude 导出、或用 === 分隔的纯文本）：',
+      modalPlaceholder: '可以直接粘贴：\n1. Google Drive 下载的 AI Studio 原始 JSON 内容\n2. 或者多轮问题，每轮用 === 或双空行隔开',
+      btnCancel: '取消',
+      btnConfirmImport: '立即解析生成',
+      notifyTitle: 'AI Studio 自动队列',
+      notifyInterruptTitle: '⚠️ AI Studio 队列中断',
+      notifyAllDone: '🎉 恭喜！本轮对话卡片已全部执行完成。',
+      notifyBatchDone: '本批次所有卡片均已顺利跑完！',
+      notifyCardError: '卡片 #{index} 出错: {msg}',
+      statusAllDone: '🎉 全部卡片对话已完成！',
+      statusCleared: '已清空',
+      statusManualPause: '已手动暂停',
+      statusResetAll: '↺ 已将所有卡片重置为待执行',
+      statusDoneAll: '✓ 已将所有卡片标记为已执行',
+      statusPausedResetAll: '已手动重置全部卡片',
+      statusPausedDoneAll: '已全部标记为已执行',
+      statusMountingFiles: '卡片 #{index} 正在挂载 {count} 个附件/图片...',
+      statusSendingCard: '正在注入并发送卡片 #{index}...',
+      statusWaitingResp: '卡片 #{index} 已发送，等待模型响应完成...',
+      statusCooldownNext: '卡片 #{index} 完成。冷却: {sec}s 后发送卡片 #{next}',
+      statusCooldownTick: '卡片 #{index} 完成。冷却: {sec}s...',
+      statusPausedErr: '⚠️ 暂停: {msg}',
+      statusImportSuccess: '✅ 成功导入 {count} 轮对话{modelInfo}',
+      importModelSuffix: ' (原模型: {model})',
+      errEmptyInput: '输入内容为空',
+      errNoValidTurn: '未能从文件中识别出有效的用户提问内容',
+      errUnrecognizedFile: '未能识别文件格式',
+      errUnrecognizedText: '未能识别内容',
+      errNoInputEl: '未找到底部输入框，请确保在对话页面',
+      errSystemError: '系统报错: {err}',
+      errTimeout: '等待超时（5分钟未检测到输出结束）',
+      alertAllCompleted: '所有卡片已完成！如需重新测试，可点击卡片上的“↺”图标重置为待执行。',
+      confirmClear: '确定要清空所有卡片吗？',
+      confirmReplace: '从「{source}」中识别到 {count} 轮用户对话。\n\n点击【确定】替换现有全部卡片；\n点击【取消】追加到现有卡片末尾。',
+      sourceTextPaste: '文本粘贴',
+      typeAiStudio: 'Google AI Studio 历史存档',
+      typeGeminiApi: 'Gemini API 格式',
+      typeOpenAiClaude: 'OpenAI/Claude 导出格式',
+      typeJsonList: 'JSON 列表',
+      typeDelimiter: '自定义分隔符 (===)',
+      typePlainText: '分段纯文本',
+      imageNotePrefix: '[⚠️ 此轮原对话含图片附件，可在此卡片直接按Ctrl+V粘贴或点击📎补充图片]',
+      badgePending: '待运行',
+      badgeRunning: '运行中 ⏳',
+      badgeSuccess: '已完成 ✅',
+      badgeError: '异常 ❌',
+      cardPlaceholder: '输入这轮提示词 (可按 Ctrl+V 粘贴截图)...',
+      titleUp: '上移',
+      titleDown: '下移',
+      titleAttach: '为此卡片添加图片或附件',
+      titleReset: '重置为待执行',
+      titleMarkDone: '改为已执行（跳过不再发送）',
+      titleDelete: '删除',
+      titleDeleteAtt: '删除该附件',
+      titleToggleBadge: '点击快速切换 待运行 / 已完成',
+    },
+    en: {
+      pillTitle: '⚡ Prompt Queue',
+      panelTitle: '⚡ AI Studio Prompt Queue',
+      dragHint: '(Drag to move)',
+      dropOverlayText: 'Drop file to import conversation',
+      statusReady: 'Ready (Ctrl+V to paste screenshots in any card)',
+      btnStart: '▶ Start',
+      btnPause: '⏸ Pause',
+      btnImportFile: '📂 Import File',
+      btnPasteImport: '📋 Paste',
+      btnAddCard: '➕ Add Card',
+      btnClear: '🗑 Clear',
+      cooldownLabel: 'Delay:',
+      cooldownUnit: 's',
+      resetAllBtn: '↺ Reset All',
+      resetAllTitle: 'Reset all cards to Pending',
+      doneAllBtn: '✓ All Done',
+      doneAllTitle: 'Mark all cards as Completed',
+      soundLabel: 'Sound',
+      modalTitle: '📂 Batch Import Prompts',
+      modalDropHint: '📁 Click or drag a conversation file here to parse',
+      modalPasteHint: 'Or paste below (supports AI Studio Drive JSON, ChatGPT/Claude exports, or text split by ===):',
+      modalPlaceholder: 'Paste here:\n1. Raw JSON exported from Google Drive / AI Studio\n2. Or multiple prompts split by === or blank lines',
+      btnCancel: 'Cancel',
+      btnConfirmImport: 'Parse & Import',
+      notifyTitle: 'AI Studio Prompt Queue',
+      notifyInterruptTitle: '⚠️ AI Studio Queue Paused',
+      notifyAllDone: '🎉 All queued prompts have finished running!',
+      notifyBatchDone: 'All cards in this batch completed successfully!',
+      notifyCardError: 'Card #{index} error: {msg}',
+      statusAllDone: '🎉 All prompts completed!',
+      statusCleared: 'Cleared',
+      statusManualPause: 'Paused',
+      statusResetAll: '↺ All cards reset to Pending',
+      statusDoneAll: '✓ All cards marked as Done',
+      statusPausedResetAll: 'Paused & reset all cards',
+      statusPausedDoneAll: 'Paused & marked all done',
+      statusMountingFiles: 'Card #{index}: attaching {count} file(s)...',
+      statusSendingCard: 'Sending card #{index}...',
+      statusWaitingResp: 'Card #{index} sent, waiting for response...',
+      statusCooldownNext: 'Card #{index} done. Waiting {sec}s before card #{next}...',
+      statusCooldownTick: 'Card #{index} done. Cooldown: {sec}s...',
+      statusPausedErr: '⚠️ Paused: {msg}',
+      statusImportSuccess: '✅ Imported {count} turn(s){modelInfo}',
+      importModelSuffix: ' (Source model: {model})',
+      errEmptyInput: 'Input is empty',
+      errNoValidTurn: 'No valid user prompts found in file',
+      errUnrecognizedFile: 'Unrecognized file format',
+      errUnrecognizedText: 'Could not parse input',
+      errNoInputEl: 'Prompt input not found. Please open an AI Studio chat.',
+      errSystemError: 'Page error: {err}',
+      errTimeout: 'Timed out (no completion detected within 5 min)',
+      alertAllCompleted: 'All cards are completed! Click "↺" on any card to reset it to Pending.',
+      confirmClear: 'Clear all cards?',
+      confirmReplace: 'Found {count} user turn(s) in "{source}".\n\nClick [OK] to replace existing cards,\nor [Cancel] to append to the end.',
+      sourceTextPaste: 'Pasted Text',
+      typeAiStudio: 'Google AI Studio Archive',
+      typeGeminiApi: 'Gemini API Format',
+      typeOpenAiClaude: 'OpenAI/Claude Export',
+      typeJsonList: 'JSON Array',
+      typeDelimiter: 'Delimiter (===)',
+      typePlainText: 'Plain Text',
+      imageNotePrefix: '[⚠️ Original turn contained an image attachment — press Ctrl+V or click 📎 on this card to attach]',
+      badgePending: 'Pending',
+      badgeRunning: 'Running ⏳',
+      badgeSuccess: 'Done ✅',
+      badgeError: 'Error ❌',
+      cardPlaceholder: 'Enter prompt for this turn (Ctrl+V to paste image)...',
+      titleUp: 'Move up',
+      titleDown: 'Move down',
+      titleAttach: 'Attach image or file to this card',
+      titleReset: 'Reset to Pending',
+      titleMarkDone: 'Mark as Done (skip sending)',
+      titleDelete: 'Delete',
+      titleDeleteAtt: 'Remove attachment',
+      titleToggleBadge: 'Click to toggle Pending / Done',
+    },
+  };
+
+  function t(key, vars = {}) {
+    const dict = IS_ZH ? I18N.zh : I18N.en;
+    let str = dict[key] ?? I18N.en[key] ?? key;
+    for (const [k, v] of Object.entries(vars)) {
+      str = str.replaceAll(`{${k}}`, String(v));
+    }
+    return str;
+  }
+
+  console.log('[AI Studio Runner] Loaded (v1.0.0, lang=' + USER_LANG + ')');
 
   // -------------------------------------------------------------------------
   // 1. 本地状态与存储
@@ -74,14 +253,14 @@
         osc.stop(audioCtx.currentTime + 0.4);
       }
     } catch (e) {
-      console.warn('[AI Studio Runner] 播放提示音失败:', e);
+      console.warn('[AI Studio Runner] Audio alert failed:', e);
     }
   }
 
   function notifyUser(title, text) {
     if (config.desktopNotify && typeof GM_notification === 'function') {
       GM_notification({
-        title: title || 'AI Studio 自动队列',
+        title: title || t('notifyTitle'),
         text: text || '',
         timeout: 6000,
         highlight: true,
@@ -94,7 +273,7 @@
   // -------------------------------------------------------------------------
   function parseConversationData(rawText, filename = '') {
     const trimmed = rawText.trim();
-    if (!trimmed) return { success: false, msg: '输入内容为空' };
+    if (!trimmed) return { success: false, msg: t('errEmptyInput') };
 
     try {
       const data = JSON.parse(trimmed);
@@ -119,7 +298,7 @@
             if (currentUserTexts.length > 0 || hasImage) {
               let content = currentUserTexts.join('\n');
               if (hasImage) {
-                content = `[⚠️ 此轮原对话含图片附件，可在此卡片直接按Ctrl+V粘贴或点击📎补充图片]\n${content}`.trim();
+                content = `${t('imageNotePrefix')}\n${content}`.trim();
               }
               if (content) turns.push({ text: content, files: [] });
               currentUserTexts = [];
@@ -130,7 +309,7 @@
         if (currentUserTexts.length > 0 || hasImage) {
           let content = currentUserTexts.join('\n');
           if (hasImage) {
-            content = `[⚠️ 此轮原对话含图片附件，可在此卡片直接按Ctrl+V粘贴或点击📎补充图片]\n${content}`.trim();
+            content = `${t('imageNotePrefix')}\n${content}`.trim();
           }
           if (content) turns.push({ text: content, files: [] });
         }
@@ -138,7 +317,7 @@
         if (turns.length > 0) {
           return {
             success: true,
-            type: 'Google AI Studio 历史存档',
+            type: t('typeAiStudio'),
             model: modelName,
             turns,
           };
@@ -157,7 +336,7 @@
         if (turns.length > 0) {
           return {
             success: true,
-            type: 'Gemini API 格式',
+            type: t('typeGeminiApi'),
             model: data.model || '',
             turns,
           };
@@ -176,7 +355,7 @@
         if (turns.length > 0) {
           return {
             success: true,
-            type: 'OpenAI/Claude 导出格式',
+            type: t('typeOpenAiClaude'),
             model: data.model || '',
             turns,
           };
@@ -192,7 +371,7 @@
           })
           .filter((t) => t.text);
         if (turns.length > 0) {
-          return { success: true, type: 'JSON 列表', turns };
+          return { success: true, type: t('typeJsonList'), turns };
         }
       }
     } catch (_) {}
@@ -204,7 +383,7 @@
         .map((s) => ({ text: s.trim(), files: [] }))
         .filter((t) => t.text);
       if (turns.length > 0) {
-        return { success: true, type: '自定义分隔符 (===)', turns };
+        return { success: true, type: t('typeDelimiter'), turns };
       }
     }
 
@@ -214,10 +393,10 @@
       .map((s) => ({ text: s.trim(), files: [] }))
       .filter((t) => t.text);
     if (doubleNewlineTurns.length > 0) {
-      return { success: true, type: '分段纯文本', turns: doubleNewlineTurns };
+      return { success: true, type: t('typePlainText'), turns: doubleNewlineTurns };
     }
 
-    return { success: false, msg: '未能从文件中识别出有效的用户提问内容' };
+    return { success: false, msg: t('errNoValidTurn') };
   }
 
   function applyImportedTurns(result, sourceName = '') {
@@ -227,7 +406,10 @@
     const isSingleEmpty = cards.length === 1 && !cards[0].text.trim() && (!cards[0].files || cards[0].files.length === 0);
     if (!isSingleEmpty) {
       shouldReplace = confirm(
-        `从「${sourceName || result.type}」中识别到 ${result.turns.length} 轮用户对话。\n\n点击【确定】替换现有全部卡片；\n点击【取消】追加到现有卡片末尾。`
+        t('confirmReplace', {
+          source: sourceName || result.type,
+          count: result.turns.length,
+        })
       );
     }
 
@@ -248,8 +430,8 @@
     saveState();
     playBeep('success');
 
-    const modelInfo = result.model ? ` (原模型: ${result.model})` : '';
-    const desc = `✅ 成功导入 ${result.turns.length} 轮对话${modelInfo}`;
+    const modelInfo = result.model ? t('importModelSuffix', { model: result.model }) : '';
+    const desc = t('statusImportSuccess', { count: result.turns.length, modelInfo });
     updateGlobalStatus(desc, '#22c55e');
   }
 
@@ -264,7 +446,7 @@
         const modal = document.getElementById('asr-batch-modal');
         if (modal) modal.style.display = 'none';
       } else {
-        alert(result.msg || '未能识别文件格式');
+        alert(result.msg || t('errUnrecognizedFile'));
       }
     };
     reader.readAsText(file, 'utf-8');
@@ -420,7 +602,7 @@
         const f = new File([blob], item.name, { type: item.type || blob.type });
         files.push(f);
       } catch (e) {
-        console.warn('[AI Studio Runner] 转换文件失败:', e);
+        console.warn('[AI Studio Runner] Failed to convert file:', e);
       }
     }
 
@@ -442,7 +624,7 @@
         clipboardData: dt,
       });
       inputEl.dispatchEvent(pasteEvent);
-      console.log('[AI Studio Runner] 已通过 paste 事件单次派发图片');
+      console.log('[AI Studio Runner] Dispatched image via paste event');
     } else {
       // 其它类型文件通过 drop 事件单次注入输入框
       const dropEvent = new DragEvent('drop', {
@@ -451,7 +633,7 @@
         dataTransfer: dt,
       });
       inputEl.dispatchEvent(dropEvent);
-      console.log('[AI Studio Runner] 已通过 drop 事件单次派发文件');
+      console.log('[AI Studio Runner] Dispatched file via drop event');
     }
   }
 
@@ -468,12 +650,12 @@
       const runBtn = findRunButton();
       // 没有转圈上传指示器，且 Run 按钮脱离 disabled 状态，说明附件已就绪
       if (!isUploading && runBtn && !runBtn.disabled) {
-        console.log('[AI Studio Runner] 附件挂载与上传完成，Run 按钮已激活');
+        console.log('[AI Studio Runner] Attachment ready, Run button enabled');
         return true;
       }
       await sleep(250);
     }
-    console.warn('[AI Studio Runner] 等待附件就绪超时，尝试继续执行');
+    console.warn('[AI Studio Runner] Timed out waiting for attachment, proceeding');
     return false;
   }
 
@@ -512,10 +694,10 @@
     }
 
     if (runBtn && !runBtn.disabled) {
-      console.log('[AI Studio Runner] 触发底部 Run 按钮点击 (严格单次):', runBtn);
+      console.log('[AI Studio Runner] Clicking Run button (single trigger):', runBtn);
       runBtn.click();
     } else {
-      console.log('[AI Studio Runner] 触发单次 Ctrl+Enter 发送');
+      console.log('[AI Studio Runner] Triggering single Ctrl+Enter send');
       inputEl.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Enter',
         code: 'Enter',
@@ -550,7 +732,7 @@
     if (isRunning) return;
     const nextIdx = findNextRunnableIndex(-1);
     if (nextIdx === -1) {
-      alert('所有卡片已完成！如需重新测试，可点击卡片上的“↺”图标重置为待执行。');
+      alert(t('alertAllCompleted'));
       return;
     }
     clearInterval(runTimer);
@@ -559,7 +741,7 @@
     runNextCard(nextIdx);
   }
 
-  function pauseQueue(reason = '已手动暂停') {
+  function pauseQueue(reason = t('statusManualPause')) {
     isRunning = false;
     clearInterval(runTimer);
     clearTimeout(runTimer);
@@ -571,9 +753,9 @@
     if (!isRunning) return;
     if (idx >= cards.length) {
       isRunning = false;
-      updateGlobalStatus('🎉 全部卡片对话已完成！', '#22c55e');
+      updateGlobalStatus(t('statusAllDone'), '#22c55e');
       playBeep('success');
-      notifyUser('AI Studio 自动队列', '🎉 恭喜！本轮对话卡片已全部执行完成。');
+      notifyUser(t('notifyTitle'), t('notifyAllDone'));
       updateUIControls();
       return;
     }
@@ -583,9 +765,9 @@
       const nextRunnable = findNextRunnableIndex(idx);
       if (nextRunnable === -1) {
         isRunning = false;
-        updateGlobalStatus('🎉 全部卡片对话已完成！', '#22c55e');
+        updateGlobalStatus(t('statusAllDone'), '#22c55e');
         playBeep('success');
-        notifyUser('AI Studio 自动队列', '🎉 恭喜！本轮对话卡片已全部执行完成。');
+        notifyUser(t('notifyTitle'), t('notifyAllDone'));
         updateUIControls();
         return;
       }
@@ -600,18 +782,18 @@
 
     const inputEl = findPromptInput();
     if (!inputEl) {
-      handleError(idx, '未找到底部输入框，请确保在对话页面');
+      handleError(idx, t('errNoInputEl'));
       return;
     }
 
     // 1. 如果此卡片携带文件或图片，先挂载附件并等待上传就绪
     if (cards[idx].files && cards[idx].files.length > 0) {
-      updateGlobalStatus(`卡片 #${idx + 1} 正在挂载 ${cards[idx].files.length} 个附件/图片...`, 'var(--asr-cyan)');
+      updateGlobalStatus(t('statusMountingFiles', { index: idx + 1, count: cards[idx].files.length }), 'var(--asr-cyan)');
       await injectCardFiles(cards[idx].files, inputEl);
       await waitForAttachmentReady();
     }
 
-    updateGlobalStatus(`正在注入并发送卡片 #${idx + 1}...`, 'var(--asr-primary)');
+    updateGlobalStatus(t('statusSendingCard', { index: idx + 1 }), 'var(--asr-primary)');
 
     // 2. 注入提示词文本
     setInputValue(inputEl, cards[idx].text);
@@ -620,7 +802,7 @@
     await sleep(400);
     await triggerRun(inputEl);
 
-    updateGlobalStatus(`卡片 #${idx + 1} 已发送，等待模型响应完成...`, 'var(--asr-purple)');
+    updateGlobalStatus(t('statusWaitingResp', { index: idx + 1 }), 'var(--asr-purple)');
     listenForCompletion(idx);
   }
 
@@ -639,7 +821,7 @@
       const err = detectErrorMessage();
       if (err) {
         clearInterval(interval);
-        handleError(idx, `系统报错: ${err}`);
+        handleError(idx, t('errSystemError', { err }));
         return;
       }
 
@@ -661,7 +843,7 @@
 
       if (checkCount > 1000) {
         clearInterval(interval);
-        handleError(idx, '等待超时（5分钟未检测到输出结束）');
+        handleError(idx, t('errTimeout'));
       }
     }, 300);
   }
@@ -674,15 +856,15 @@
     const nextIdx = findNextRunnableIndex(idx);
     if (nextIdx === -1) {
       isRunning = false;
-      updateGlobalStatus('🎉 所有卡片均已执行完成！', '#22c55e');
+      updateGlobalStatus(t('statusAllDone'), '#22c55e');
       playBeep('success');
-      notifyUser('AI Studio 自动队列', '本批次所有卡片均已顺利跑完！');
+      notifyUser(t('notifyTitle'), t('notifyBatchDone'));
       updateUIControls();
       return;
     }
 
     let remain = config.cooldownSeconds;
-    updateGlobalStatus(`卡片 #${idx + 1} 完成。冷却: ${remain}s 后发送卡片 #${nextIdx + 1}`, 'var(--asr-cyan)');
+    updateGlobalStatus(t('statusCooldownNext', { index: idx + 1, sec: remain, next: nextIdx + 1 }), 'var(--asr-cyan)');
 
     clearInterval(runTimer);
     runTimer = setInterval(() => {
@@ -692,7 +874,7 @@
       }
       remain--;
       if (remain > 0) {
-        updateGlobalStatus(`卡片 #${idx + 1} 完成。冷却: ${remain}s...`, 'var(--asr-cyan)');
+        updateGlobalStatus(t('statusCooldownTick', { index: idx + 1, sec: remain }), 'var(--asr-cyan)');
       } else {
         clearInterval(runTimer);
         runNextCard(nextIdx);
@@ -708,9 +890,9 @@
     renderCardList();
     saveState();
 
-    pauseQueue(`⚠️ 暂停: ${msg}`);
+    pauseQueue(t('statusPausedErr', { msg }));
     playBeep('error');
-    notifyUser('⚠️ AI Studio 队列中断', `卡片 #${idx + 1} 出错: ${msg}`);
+    notifyUser(t('notifyInterruptTitle'), t('notifyCardError', { index: idx + 1, msg }));
   }
 
   function sleep(ms) {
@@ -1222,7 +1404,7 @@
     document.head.appendChild(style);
 
     const pill = dom('div', { id: 'asr-toggle-pill' }, [
-      dom('span', {}, '⚡ 对话队列'),
+      dom('span', {}, t('pillTitle')),
       dom('span', { id: 'asr-pill-counter' }, '(0/1)'),
     ]);
 
@@ -1244,50 +1426,50 @@
 
     const header = dom('div', { className: 'asr-header', id: 'asr-panel-header' }, [
       dom('h3', {}, [
-        dom('span', {}, '⚡ 对话队列执行器'),
-        dom('span', { className: 'asr-drag-hint' }, '(按住可拖动)'),
+        dom('span', {}, t('panelTitle')),
+        dom('span', { className: 'asr-drag-hint' }, t('dragHint')),
       ]),
       dom('button', { className: 'asr-icon-btn', id: 'asr-close-btn', style: { fontSize: '16px' } }, '✕'),
     ]);
 
     const dropOverlay = dom('div', { id: 'asr-panel-dropzone-overlay' }, [
       dom('div', { style: { fontSize: '28px', marginBottom: '8px' } }, '📥'),
-      dom('div', {}, '释放文件即可导入对话存档'),
+      dom('div', {}, t('dropOverlayText')),
     ]);
 
     const panel = dom('div', { id: 'asr-panel' }, [
       header,
       dom('div', { className: 'asr-status-bar' }, [
-        dom('span', { id: 'asr-status-text' }, '就绪 (可直接在卡片按 Ctrl+V 贴截图)'),
+        dom('span', { id: 'asr-status-text' }, t('statusReady')),
       ]),
       dom('div', { className: 'asr-toolbar' }, [
-        dom('button', { className: 'asr-btn asr-btn-primary', id: 'asr-start-btn' }, '▶ 开始'),
-        dom('button', { className: 'asr-btn asr-btn-accent', id: 'asr-import-file-btn' }, '📂 导入对话'),
-        dom('button', { className: 'asr-btn asr-btn-secondary', id: 'asr-open-batch-btn' }, '📋 粘贴导入'),
-        dom('button', { className: 'asr-btn asr-btn-secondary', id: 'asr-add-card-btn' }, '➕ 加卡片'),
-        dom('button', { className: 'asr-btn asr-btn-danger', id: 'asr-clear-btn' }, '🗑 清空'),
+        dom('button', { className: 'asr-btn asr-btn-primary', id: 'asr-start-btn' }, t('btnStart')),
+        dom('button', { className: 'asr-btn asr-btn-accent', id: 'asr-import-file-btn' }, t('btnImportFile')),
+        dom('button', { className: 'asr-btn asr-btn-secondary', id: 'asr-open-batch-btn' }, t('btnPasteImport')),
+        dom('button', { className: 'asr-btn asr-btn-secondary', id: 'asr-add-card-btn' }, t('btnAddCard')),
+        dom('button', { className: 'asr-btn asr-btn-danger', id: 'asr-clear-btn' }, t('btnClear')),
       ]),
       dom('div', { className: 'asr-cards-container', id: 'asr-cards-list' }),
       dropOverlay,
       dom('div', { className: 'asr-footer-cfg' }, [
-        dom('span', {}, '冷却:'),
+        dom('span', {}, t('cooldownLabel')),
         dom('input', { type: 'number', id: 'asr-cfg-delay', min: '1', max: '60', value: config.cooldownSeconds }),
-        dom('span', {}, '秒'),
+        dom('span', {}, t('cooldownUnit')),
         dom('button', {
           className: 'asr-icon-btn',
           id: 'asr-reset-all-btn',
-          title: '将所有卡片重置为待执行',
+          title: t('resetAllTitle'),
           style: { marginLeft: '6px' },
-        }, '↺ 全部待执行'),
+        }, t('resetAllBtn')),
         dom('button', {
           className: 'asr-icon-btn',
           id: 'asr-done-all-btn',
-          title: '将所有卡片标记为已执行',
+          title: t('doneAllTitle'),
           style: { color: '#22c55e' },
-        }, '✓ 全部已执行'),
+        }, t('doneAllBtn')),
         dom('label', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } }, [
           dom('input', { type: 'checkbox', id: 'asr-cfg-sound', ...(config.soundAlert ? { checked: 'true' } : {}) }),
-          '提示音',
+          t('soundLabel'),
         ]),
       ]),
     ]);
@@ -1312,24 +1494,24 @@
         boxSizing: 'border-box',
         outline: 'none',
       },
-      placeholder: '可以直接粘贴：\n1. Google Drive 下载的 AI Studio 原始 JSON 内容\n2. 或者多轮问题，每轮用 === 或双空行隔开',
+      placeholder: t('modalPlaceholder'),
     });
 
     const dropZone = dom('div', { className: 'asr-drop-zone', id: 'asr-modal-dropzone' }, [
-      dom('span', {}, '📁 点击或拖拽对话文件到此处快速解析'),
+      dom('span', {}, t('modalDropHint')),
     ]);
 
     const batchModal = dom('div', { id: 'asr-batch-modal' }, [
       dom('div', { className: 'asr-modal-content' }, [
-        dom('h4', { style: { margin: '0', color: 'var(--asr-primary)' } }, '📂 批量导入多轮对话'),
+        dom('h4', { style: { margin: '0', color: 'var(--asr-primary)' } }, t('modalTitle')),
         dropZone,
         dom('p', { style: { margin: '0', fontSize: '12px', color: 'var(--asr-text-muted)' } }, [
-          '或在下方粘贴内容（支持 AI Studio 历史 JSON、ChatGPT/Claude 导出、或用 === 分隔的纯文本）：',
+          t('modalPasteHint'),
         ]),
         batchInput,
         dom('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } }, [
-          dom('button', { className: 'asr-btn asr-btn-secondary', id: 'asr-batch-cancel' }, '取消'),
-          dom('button', { className: 'asr-btn asr-btn-primary', id: 'asr-batch-confirm' }, '立即解析生成'),
+          dom('button', { className: 'asr-btn asr-btn-secondary', id: 'asr-batch-cancel' }, t('btnCancel')),
+          dom('button', { className: 'asr-btn asr-btn-primary', id: 'asr-batch-confirm' }, t('btnConfirmImport')),
         ]),
       ]),
     ]);
@@ -1347,7 +1529,7 @@
     bindUIEvents();
     renderCardList();
     updateUIControls();
-    console.log('[AI Studio Runner] 界面挂载成功！');
+    console.log('[AI Studio Runner] UI mounted successfully');
   }
 
   function bindUIEvents() {
@@ -1476,8 +1658,8 @@
     });
 
     document.getElementById('asr-clear-btn').addEventListener('click', () => {
-      if (confirm('确定要清空所有卡片吗？')) {
-        pauseQueue('已清空');
+      if (confirm(t('confirmClear'))) {
+        pauseQueue(t('statusCleared'));
         cards = [{ id: Date.now(), text: '', files: [], status: 'pending' }];
         renderCardList();
         saveState();
@@ -1498,25 +1680,25 @@
     });
 
     document.getElementById('asr-reset-all-btn').addEventListener('click', () => {
-      if (isRunning) pauseQueue('已手动重置全部卡片');
+      if (isRunning) pauseQueue(t('statusPausedResetAll'));
       cards.forEach((c) => {
         c.status = 'pending';
         delete c.errorMsg;
       });
       renderCardList();
       saveState();
-      updateGlobalStatus('↺ 已将所有卡片重置为待执行');
+      updateGlobalStatus(t('statusResetAll'));
     });
 
     document.getElementById('asr-done-all-btn').addEventListener('click', () => {
-      if (isRunning) pauseQueue('已全部标记为已执行');
+      if (isRunning) pauseQueue(t('statusPausedDoneAll'));
       cards.forEach((c) => {
         c.status = 'success';
         delete c.errorMsg;
       });
       renderCardList();
       saveState();
-      updateGlobalStatus('✓ 已将所有卡片标记为已执行', '#22c55e');
+      updateGlobalStatus(t('statusDoneAll'), '#22c55e');
     });
 
     const batchModal = document.getElementById('asr-batch-modal');
@@ -1533,12 +1715,12 @@
 
     document.getElementById('asr-batch-confirm').addEventListener('click', () => {
       const raw = document.getElementById('asr-batch-input').value;
-      const result = parseConversationData(raw, '文本粘贴');
+      const result = parseConversationData(raw, t('sourceTextPaste'));
       if (result.success) {
-        applyImportedTurns(result, '粘贴文本');
+        applyImportedTurns(result, t('sourceTextPaste'));
         batchModal.style.display = 'none';
       } else {
-        alert(result.msg || '未能识别内容');
+        alert(result.msg || t('errUnrecognizedText'));
       }
     });
   }
@@ -1547,10 +1729,10 @@
     const startBtn = document.getElementById('asr-start-btn');
     if (!startBtn) return;
     if (isRunning) {
-      startBtn.textContent = '⏸ 暂停';
+      startBtn.textContent = t('btnPause');
       startBtn.className = 'asr-btn asr-btn-pause';
     } else {
-      startBtn.textContent = '▶ 开始';
+      startBtn.textContent = t('btnStart');
       startBtn.className = 'asr-btn asr-btn-primary';
     }
 
@@ -1573,21 +1755,21 @@
       if (!card.files) card.files = [];
 
       let badgeClass = 'badge-pending';
-      let badgeText = '待运行';
+      let badgeText = t('badgePending');
       if (card.status === 'running') {
         badgeClass = 'badge-running';
-        badgeText = '运行中 ⏳';
+        badgeText = t('badgeRunning');
       } else if (card.status === 'success') {
         badgeClass = 'badge-success';
-        badgeText = '已完成 ✅';
+        badgeText = t('badgeSuccess');
       } else if (card.status === 'error') {
         badgeClass = 'badge-error';
-        badgeText = '异常 ❌';
+        badgeText = t('badgeError');
       }
 
       const textarea = dom('textarea', {
         className: 'asr-card-textarea',
-        placeholder: '输入这轮提示词 (可按 Ctrl+V 粘贴截图)...',
+        placeholder: t('cardPlaceholder'),
       }, card.text || '');
 
       // 1. 支持在文本框内按 Ctrl+V 粘贴截图附件
@@ -1613,24 +1795,24 @@
       });
 
       // 操作按键
-      const btnUp = dom('button', { className: 'asr-icon-btn', title: '上移' }, '↑');
+      const btnUp = dom('button', { className: 'asr-icon-btn', title: t('titleUp') }, '↑');
       btnUp.addEventListener('click', () => {
         if (index > 0) {
-          const t = cards[index]; cards[index] = cards[index - 1]; cards[index - 1] = t;
+          const tCard = cards[index]; cards[index] = cards[index - 1]; cards[index - 1] = tCard;
           renderCardList(); saveState();
         }
       });
 
-      const btnDown = dom('button', { className: 'asr-icon-btn', title: '下移' }, '↓');
+      const btnDown = dom('button', { className: 'asr-icon-btn', title: t('titleDown') }, '↓');
       btnDown.addEventListener('click', () => {
         if (index < cards.length - 1) {
-          const t = cards[index]; cards[index] = cards[index + 1]; cards[index + 1] = t;
+          const tCard = cards[index]; cards[index] = cards[index + 1]; cards[index + 1] = tCard;
           renderCardList(); saveState();
         }
       });
 
       // 📎 附件按钮：为单张卡片选择文件
-      const btnAttach = dom('button', { className: 'asr-icon-btn', title: '为此卡片添加图片或附件' }, '📎');
+      const btnAttach = dom('button', { className: 'asr-icon-btn', title: t('titleAttach') }, '📎');
       btnAttach.addEventListener('click', () => {
         const picker = document.getElementById('asr-card-file-picker');
         picker.value = '';
@@ -1643,7 +1825,7 @@
 
       const btnReset = dom('button', {
         className: 'asr-icon-btn',
-        title: '重置为待执行',
+        title: t('titleReset'),
         style: card.status === 'pending' ? { opacity: '0.35' } : {},
       }, '↺');
       btnReset.addEventListener('click', () => {
@@ -1654,7 +1836,7 @@
 
       const btnMarkDone = dom('button', {
         className: 'asr-icon-btn',
-        title: '改为已执行（跳过不再发送）',
+        title: t('titleMarkDone'),
         style: { color: '#22c55e', ...(card.status === 'success' ? { opacity: '0.35' } : {}) },
       }, '✓');
       btnMarkDone.addEventListener('click', () => {
@@ -1663,7 +1845,7 @@
         renderCardList(); saveState();
       });
 
-      const btnDel = dom('button', { className: 'asr-icon-btn', title: '删除', style: { color: '#ef4444' } }, '✕');
+      const btnDel = dom('button', { className: 'asr-icon-btn', title: t('titleDelete'), style: { color: '#ef4444' } }, '✕');
       btnDel.addEventListener('click', () => {
         cards.splice(index, 1);
         if (cards.length === 0) cards.push({ id: Date.now(), text: '', files: [], status: 'pending' });
@@ -1675,7 +1857,7 @@
       if (card.files && card.files.length > 0) {
         const fileChips = card.files.map((f, fIdx) => {
           const isImg = f.type && f.type.startsWith('image/');
-          const delBtn = dom('span', { className: 'asr-att-del', title: '删除该附件' }, '✕');
+          const delBtn = dom('span', { className: 'asr-att-del', title: t('titleDeleteAtt') }, '✕');
           delBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             card.files.splice(fIdx, 1);
@@ -1697,7 +1879,7 @@
 
       const statusBadge = dom('span', {
         className: `asr-card-badge ${badgeClass}`,
-        title: '点击快速切换 待运行 / 已完成',
+        title: t('titleToggleBadge'),
         style: { cursor: 'pointer' },
       }, badgeText);
       statusBadge.addEventListener('click', () => {
