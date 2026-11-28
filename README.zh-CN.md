@@ -34,7 +34,7 @@
 ## 📦 安装方法
 
 1. 在浏览器安装脚本管理器（如 Chrome / Edge 下的 [Tampermonkey 篡改猴](https://www.tampermonkey.net/)）。
-2. 通过 **Greasy Fork** 安装，或打开 [`aistudio-auto-runner.user.js`](aistudio-auto-runner.user.js) 复制全部内容到篡改猴“添加新脚本”中并按 `Ctrl + S` 保存。
+2. 点击直链一键安装：[**安装 `aistudio-auto-runner.user.js`**](https://raw.githubusercontent.com/He40026/aistudio-prompt-queue/main/aistudio-auto-runner.user.js)（也可通过 Greasy Fork 安装，或打开 [`aistudio-auto-runner.user.js`](aistudio-auto-runner.user.js) 复制全部内容到篡改猴“添加新脚本”中并按 `Ctrl + S` 保存）。
 3. 打开 [Google AI Studio](https://aistudio.google.com/) 对话页面，点击右下角 **`⚡ 对话队列`** 胶囊即可使用。
 
 ---

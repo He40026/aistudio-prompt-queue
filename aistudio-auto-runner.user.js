@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         Google AI Studio Prompt Queue & Replay
 // @name:zh-CN   Google AI Studio 对话队列与历史回放助手
-// @namespace    http://tampermonkey.net/
+// @namespace    https://github.com/He40026/aistudio-prompt-queue
 // @version      1.0.0
 // @description  Auto-queue and replay multi-turn conversations in Google AI Studio. Supports card-based editing, image/file attachments (Ctrl+V & drag-drop), Google Drive archive import, adaptive light/dark theme, and error alerts.
 // @description:zh-CN 在 Google AI Studio 中按独立卡片队列自动连续发送多轮对话，支持拖入 Google Drive 历史存档回放、卡片粘贴图片/文件、双态切换、黑白主题自适应与异常提醒。
 // @author       Helium
 // @license      MIT
+// @homepageURL  https://github.com/He40026/aistudio-prompt-queue
+// @supportURL   https://github.com/He40026/aistudio-prompt-queue/issues
 // @match        https://aistudio.google.com/*
 // @grant        GM_notification
 // @grant        GM_setValue

@@ -36,7 +36,7 @@ A lightweight, zero-dependency Tampermonkey / Violentmonkey userscript for **Goo
 ## 📦 Installation
 
 1. Install a userscript manager such as [Tampermonkey](https://www.tampermonkey.net/) (Chrome / Edge / Firefox).
-2. Install the script from **Greasy Fork** *(or copy [`aistudio-auto-runner.user.js`](aistudio-auto-runner.user.js) manually into a new Tampermonkey script and press `Ctrl+S`)*.
+2. Click to install directly from GitHub Raw: [**Install `aistudio-auto-runner.user.js`**](https://raw.githubusercontent.com/He40026/aistudio-prompt-queue/main/aistudio-auto-runner.user.js) *(or install from Greasy Fork / copy [`aistudio-auto-runner.user.js`](aistudio-auto-runner.user.js) manually into a new Tampermonkey script and press `Ctrl+S`)*.
 3. Open [Google AI Studio](https://aistudio.google.com/) and start or open a chat prompt.
 4. Click the **`⚡ Prompt Queue`** pill at the bottom-right corner to open the drawer.
 
